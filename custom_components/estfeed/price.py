@@ -5,9 +5,10 @@ The spot price is the hourly Nord Pool EE price excl. VAT (the mean of its
 under the entry's pricing options (supplier and network tariffs, or the plain
 margin), incl. VAT; monthly fees are not per-kWh and are left out.
 
-Price lists use ``{"time": <local ISO time>, "price": <EUR/kWh>}`` items, the
-same shape as the ENTSO-e integration, so price-window templates written for
-it work unchanged.
+Price lists use ``{"time": <local ISO time>, "price": <EUR/kWh>}`` items at the
+entry's price interval (60 or 15 minutes), the same shape and attribute rules
+as the ENTSO-e integration, so price-window templates written for it work
+unchanged.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from zoneinfo import ZoneInfo
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .const import CONF_PRICE_INTERVAL, DEFAULT_PRICE_INTERVAL
 from .nps import EleringNpsClient, NpsError
 from .pricing import PricingConfig
 
@@ -42,10 +44,23 @@ class PriceKind(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class PriceData:
-    """Hourly spot prices (EUR/kWh excl. VAT) keyed by top-of-hour UTC."""
+    """Spot prices (EUR/kWh excl. VAT) from yesterday to tomorrow.
+
+    ``spot`` is keyed by top-of-hour UTC (hourly means), ``quarters`` by
+    quarter start UTC.
+    """
 
     spot: dict[datetime, float]
+    quarters: dict[datetime, float]
     fetched_at: datetime
+
+    def series(self, interval: int) -> dict[datetime, float]:
+        return self.quarters if interval == 15 else self.spot
+
+
+def price_interval(options: Mapping[str, Any]) -> int:
+    """The entry's price interval in minutes: 60 or 15."""
+    return 15 if str(options.get(CONF_PRICE_INTERVAL, DEFAULT_PRICE_INTERVAL)) == "15" else 60
 
 
 def local_day_bounds(day_offset: int, now: datetime) -> tuple[datetime, datetime]:
@@ -85,30 +100,35 @@ def price_list(
     end: datetime,
     price_fn: Callable[[datetime, float], float | None],
 ) -> list[dict[str, Any]]:
-    """Hourly ``{time, price}`` items in [start, end), oldest first.
+    """``{time, price}`` items in [start, end), oldest first.
 
-    ``time`` is the hour start in Estonian time, formatted like the ENTSO-e
-    integration (``2026-12-11 07:00:00+02:00``). Hours without a price are
-    left out, so a list for a day not yet published is empty.
+    ``time`` is the interval start in Estonian time, formatted like the
+    ENTSO-e integration (``2026-12-11 07:00:00+02:00``). Intervals without a
+    price are left out, so a list for a day not yet published is empty.
     """
     items: list[dict[str, Any]] = []
-    for hour in sorted(h for h in spot if start <= h < end):
-        price = price_fn(hour, spot[hour])
+    for at in sorted(t for t in spot if start <= t < end):
+        price = price_fn(at, spot[at])
         if price is None:
             continue
-        local = hour.astimezone(_ESTONIA_TZ)
+        local = at.astimezone(_ESTONIA_TZ)
         items.append({"time": local.isoformat(sep=" "), "price": round(price, 5)})
     return items
 
 
-def day_hours(day_offset: int, now: datetime) -> int:
-    """Number of hours in an Estonian calendar day (23, 24 or 25)."""
+def day_slots(day_offset: int, now: datetime, interval: int = 60) -> int:
+    """Number of price intervals in an Estonian calendar day.
+
+    23, 24 or 25 hours; four times that with a 15-minute interval.
+    """
     start, end = local_day_bounds(day_offset, now)
-    return round((end - start).total_seconds() / 3600)
+    return round((end - start).total_seconds() / 60 / interval)
 
 
-def current_hour(now: datetime) -> datetime:
-    return now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+def current_slot(now: datetime, interval: int = 60) -> datetime:
+    """Start of the current 60- or 15-minute price interval, UTC."""
+    now = now.astimezone(UTC)
+    return now.replace(minute=now.minute - now.minute % interval, second=0, microsecond=0)
 
 
 class PriceCoordinator(DataUpdateCoordinator[PriceData]):
@@ -137,7 +157,8 @@ class PriceCoordinator(DataUpdateCoordinator[PriceData]):
 
     async def _async_update_data(self) -> PriceData:
         now = datetime.now(tz=UTC)
-        start, _ = local_day_bounds(0, now)
+        # Yesterday too: until tomorrow is complete, `prices` is yesterday + today.
+        start, _ = local_day_bounds(-1, now)
         _, end = local_day_bounds(1, now)
         # The client caches an hour's mean even when only some of its quarters
         # are published; starting empty re-reads every hour on each refresh.
@@ -149,4 +170,5 @@ class PriceCoordinator(DataUpdateCoordinator[PriceData]):
                 _LOGGER.warning("Elering price fetch failed, keeping earlier prices: %s", err)
                 return self.data
             raise UpdateFailed(str(err)) from err
-        return PriceData(spot=spot, fetched_at=now)
+        quarters = self._client.quarter_prices(start, end)
+        return PriceData(spot=spot, quarters=quarters, fetched_at=now)

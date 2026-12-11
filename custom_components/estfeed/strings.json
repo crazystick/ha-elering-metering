@@ -88,7 +88,8 @@
           "backfill_months": "History to import (months)",
           "resolution": "Data resolution",
           "supplier_tariffs": "Supplier tariffs (advanced)",
-          "network_tariffs": "Network tariffs (advanced)"
+          "network_tariffs": "Network tariffs (advanced)",
+          "price_interval": "Price sensor interval"
         },
         "data_description": {
           "vat_mode": "The Estonian schedule applies the rate in force on each day (20% until 2023, 22% in 2024 – June 2025, 24% from 1 July 2025), so imported history is priced correctly.",
@@ -99,7 +100,8 @@
           "backfill_months": "Window used when recalculating costs. Use the backfill action to import more history.",
           "resolution": "Hourly is recommended. 15-minute data makes more API calls but prices each quarter hour at its own spot price, as sellers bill since October 2025; statistics are always hourly.",
           "supplier_tariffs": "Optional YAML list of dated seller prices, each from its `from` date. Per period: `spot_margin`, `fixed_price`, or `fixed_day` + `fixed_night`, plus optional `monthly_fee`. EUR excl. VAT. [Format and examples]({tariffs_docs_url})",
-          "network_tariffs": "Optional YAML list of dated network and state charges: `day`, `night`, `per_kwh`, `monthly_fee`. Day = Mon–Fri 07–22 except public holidays. EUR excl. VAT. [Format and examples]({tariffs_docs_url})"
+          "network_tariffs": "Optional YAML list of dated network and state charges: `day`, `night`, `per_kwh`, `monthly_fee`. Day = Mon–Fri 07–22 except public holidays. EUR excl. VAT. [Format and examples]({tariffs_docs_url})",
+          "price_interval": "Interval of the electricity price sensors' state and price lists. 60 minutes gives hourly averages of the 15-minute prices."
         }
       }
     },
@@ -119,6 +121,12 @@
       "options": {
         "one_hour": "Hourly",
         "fifteen_min": "15 minutes"
+      }
+    },
+    "price_interval": {
+      "options": {
+        "60": "60 minutes",
+        "15": "15 minutes"
       }
     }
   },

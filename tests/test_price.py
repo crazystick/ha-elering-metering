@@ -13,6 +13,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.estfeed.const import (
     CONF_MARGIN_EUR_PER_KWH,
     CONF_NETWORK_TARIFFS,
+    CONF_PRICE_INTERVAL,
     CONF_SUPPLIER_TARIFFS,
     CONF_VAT_MODE,
     CONF_VAT_PERCENT,
@@ -24,8 +25,8 @@ from custom_components.estfeed.price import (
     PriceCoordinator,
     PriceData,
     PriceKind,
-    current_hour,
-    day_hours,
+    current_slot,
+    day_slots,
     hourly_price_fn,
     local_day_bounds,
     price_list,
@@ -132,9 +133,12 @@ def test_total_price_with_a_fixed_contract_ignores_spot():
 # ---- coordinator ----
 
 
-def _client(prices: dict[datetime, float] | Exception) -> MagicMock:
+def _client(
+    prices: dict[datetime, float] | Exception, quarters: dict[datetime, float] | None = None
+) -> MagicMock:
     client = MagicMock()
     client.clear_cache = MagicMock()
+    client.quarter_prices = MagicMock(return_value=quarters or {})
     if isinstance(prices, Exception):
         client.async_get_prices = AsyncMock(side_effect=prices)
     else:
@@ -151,7 +155,7 @@ async def test_coordinator_fetches_today_and_tomorrow(hass, freezer):
     data = await coord._async_update_data()
     assert data.spot == spot
     start, end = client.async_get_prices.await_args.args
-    assert start == _utc(2026, 12, 11, 0)
+    assert start == _utc(2026, 12, 10, 0)  # from yesterday
     assert end == _utc(2026, 12, 13, 0)
     # Starts from an empty cache so partly published hours are re-read.
     client.clear_cache.assert_called_once()
@@ -160,7 +164,9 @@ async def test_coordinator_fetches_today_and_tomorrow(hass, freezer):
 @pytest.mark.asyncio
 async def test_coordinator_keeps_earlier_prices_when_a_fetch_fails(hass):
     coord = PriceCoordinator(hass, _client(NpsError("down")), OPTIONS, "Home")
-    earlier = PriceData(spot={_utc(2026, 12, 11, 12): 0.1}, fetched_at=datetime.now(tz=UTC))
+    earlier = PriceData(
+        spot={_utc(2026, 12, 11, 12): 0.1}, quarters={}, fetched_at=datetime.now(tz=UTC)
+    )
     coord.data = earlier
     assert await coord._async_update_data() is earlier
 
@@ -175,9 +181,15 @@ async def test_coordinator_first_fetch_failure_raises(hass):
 # ---- sensor ----
 
 
-def _sensor(hass, kind: PriceKind, spot: dict[datetime, float]) -> PriceSensor:
-    coord = PriceCoordinator(hass, _client({}), OPTIONS, "Home")
-    coord.data = PriceData(spot=spot, fetched_at=datetime.now(tz=UTC))
+def _sensor(
+    hass,
+    kind: PriceKind,
+    spot: dict[datetime, float],
+    quarters: dict[datetime, float] | None = None,
+    options: dict | None = None,
+) -> PriceSensor:
+    coord = PriceCoordinator(hass, _client({}), options or OPTIONS, "Home")
+    coord.data = PriceData(spot=spot, quarters=quarters or {}, fetched_at=datetime.now(tz=UTC))
     entry = MockConfigEntry(domain=DOMAIN, title="Home", data={}, options=OPTIONS)
     return PriceSensor(coord, entry, "home", kind)
 
@@ -233,8 +245,11 @@ def test_price_lists_are_not_recorded():
     assert {"prices_today", "prices_tomorrow", "prices"} <= PriceSensor._unrecorded_attributes
 
 
-def test_current_hour_truncates_to_utc_hour():
-    assert current_hour(_utc(2026, 12, 11, 10, 59)) == _utc(2026, 12, 11, 10)
+@pytest.mark.parametrize(
+    ("interval", "expected"), [(60, _utc(2026, 12, 11, 10)), (15, _utc(2026, 12, 11, 10, 45))]
+)
+def test_current_slot_truncates_to_the_interval(interval, expected):
+    assert current_slot(_utc(2026, 12, 11, 10, 59), interval) == expected
 
 
 @pytest.mark.parametrize(
@@ -245,8 +260,9 @@ def test_current_hour_truncates_to_utc_hour():
         (_utc(2026, 10, 24, 12), 25),  # tomorrow the clocks go back
     ],
 )
-def test_day_hours_for_tomorrow(now, hours):
-    assert day_hours(1, now) == hours
+def test_day_slots_for_tomorrow(now, hours):
+    assert day_slots(1, now) == hours
+    assert day_slots(1, now, 15) == hours * 4
 
 
 @pytest.mark.asyncio
@@ -299,3 +315,78 @@ async def test_sensor_state_follows_the_hour(hass, freezer):
     async_fire_time_changed(hass, _utc(2026, 12, 11, 11, 0, 0))
     await hass.async_block_till_done()
     assert float(hass.states.get(sensor.entity_id).state) == pytest.approx(0.16)
+
+
+# ---- ENTSO-e compatible `prices` and the 15-minute interval ----
+
+
+def _three_days(step_minutes: int = 60) -> dict[datetime, float]:
+    """10-12 Dec, a price per interval: 0.05 + hour/100 + quarter/1000."""
+    out = {}
+    for day in (10, 11, 12):
+        start = _utc(2026, 12, day, 0)
+        for i in range(24 * 60 // step_minutes):
+            at = start + timedelta(minutes=i * step_minutes)
+            local = at.astimezone(TALLINN)
+            out[at] = round(0.05 + local.hour / 100 + (local.minute // 15) / 1000, 4)
+    return out
+
+
+@pytest.mark.asyncio
+async def test_prices_is_today_and_tomorrow_once_tomorrow_is_complete(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 15).isoformat())
+    attrs = _sensor(hass, PriceKind.SPOT, _three_days()).extra_state_attributes
+    assert attrs["tomorrow_valid"] is True
+    assert attrs["prices"][0]["time"] == "2026-12-11 00:00:00+02:00"
+    assert len(attrs["prices"]) == 48
+
+
+@pytest.mark.asyncio
+async def test_prices_is_yesterday_and_today_before_tomorrow_is_complete(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 9).isoformat())
+    spot = {t: p for t, p in _three_days().items() if t < _utc(2026, 12, 12, 1)}
+    attrs = _sensor(hass, PriceKind.SPOT, spot).extra_state_attributes
+    assert attrs["tomorrow_valid"] is False
+    assert attrs["prices"][0]["time"] == "2026-12-10 00:00:00+02:00"
+    # yesterday + today + the one hour of tomorrow already published
+    assert len(attrs["prices"]) == 49
+    assert len(attrs["prices_today"]) == 24
+
+
+QUARTER_OPTIONS = {**OPTIONS, CONF_PRICE_INTERVAL: "15"}
+
+
+@pytest.mark.asyncio
+async def test_quarter_hour_interval_lists_and_state(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 10, 40).isoformat())
+    sensor = _sensor(
+        hass, PriceKind.SPOT, _three_days(), quarters=_three_days(15), options=QUARTER_OPTIONS
+    )
+    attrs = sensor.extra_state_attributes
+    assert len(attrs["prices_today"]) == 96
+    assert attrs["prices_today"][1] == {"time": "2026-12-11 00:15:00+02:00", "price": 0.051}
+    assert attrs["tomorrow_valid"] is True
+    # 10:40 is in the 10:30 quarter.
+    assert sensor.native_value == pytest.approx(0.152)
+
+
+@pytest.mark.asyncio
+async def test_quarter_hour_total_price_uses_network_rate_of_its_hour(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 21, 50).isoformat())  # Friday, last day-rate quarter
+    sensor = _sensor(
+        hass, PriceKind.TOTAL, _three_days(), quarters=_three_days(15), options=QUARTER_OPTIONS
+    )
+    assert sensor.native_value == pytest.approx(
+        round((0.263 + 0.00915 + 0.0369 + 0.01808) * 1.24, 5)
+    )
+
+
+@pytest.mark.asyncio
+async def test_coordinator_stores_quarters(hass, freezer):
+    freezer.move_to("2026-12-11T10:15:00+00:00")
+    quarters = {_utc(2026, 12, 11, 12, 15): 0.2}
+    coord = PriceCoordinator(hass, _client({}, quarters), OPTIONS, "Home")
+    data = await coord._async_update_data()
+    assert data.quarters == quarters
+    assert data.series(15) is data.quarters
+    assert data.series(60) is data.spot

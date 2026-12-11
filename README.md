@@ -199,7 +199,9 @@ Each installation also gets an *Home electricity price* device with two sensors,
 | Spot price | This hour's spot price, EUR/kWh excluding VAT. |
 | Price | This hour's price per kWh including VAT under your [pricing options](#costs): supplier and network tariffs with the day/night split, or the plain margin. Monthly fees are not included. |
 
-Both carry `prices_today`, `prices_tomorrow` (from about 14:00, once published) and `prices` (both days) as lists of `{"time": "2026-12-11 07:00:00+02:00", "price": 0.1245}` hourly items, the same format as the ENTSO-e integration, so price-window templates written for it work unchanged. Also `tomorrow_valid` and today's `min_today`, `max_today` and `average_today`. The lists are not stored in the recorder. If a fetch fails, the sensors keep the prices they have.
+Both carry `prices_today`, `prices_tomorrow` (complete from about 14:00) and `prices` as lists of `{"time": "2026-12-11 07:00:00+02:00", "price": 0.1245}` items, with the same format and rules as the ENTSO-e integration, so price-window templates written for it work unchanged: `prices` is today and tomorrow once tomorrow is complete, otherwise yesterday and today. Also `tomorrow_valid` (all of tomorrow is published) and today's `min_today`, `max_today` and `average_today`. The lists are not stored in the recorder. If a fetch fails, the sensors keep the prices they have.
+
+The **Price sensor interval** option sets the interval of the state and the lists: 60 minutes (default, hourly averages) or 15 minutes (Nord Pool's own quarter-hour prices, 96 per day), like the ENTSO-e integration's period setting.
 
 ## Actions
 

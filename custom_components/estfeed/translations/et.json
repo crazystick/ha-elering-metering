@@ -88,7 +88,8 @@
           "backfill_months": "Imporditav ajalugu (kuud)",
           "resolution": "Andmete täpsus",
           "supplier_tariffs": "Müüja tariifid (täpsem)",
-          "network_tariffs": "Võrgutariifid (täpsem)"
+          "network_tariffs": "Võrgutariifid (täpsem)",
+          "price_interval": "Hinnaandurite intervall"
         },
         "data_description": {
           "vat_mode": "Eesti graafik rakendab igal päeval kehtinud määra (kuni 2023 20%, 2024 – juuni 2025 22%, alates 1. juulist 2025 24%), nii et imporditud ajalugu hinnastatakse õigesti.",
@@ -99,7 +100,8 @@
           "backfill_months": "Kulude ümberarvutamise aken. Pikema ajaloo importimiseks kasuta ajaloo laadimise toimingut.",
           "resolution": "Soovitatav on tunnipõhine. 15-minutilised andmed vajavad rohkem API päringuid, kuid iga veerandtund arvutatakse oma börsihinnaga, nagu müüjad arveldavad alates 2025. a oktoobrist; statistika on alati tunnipõhine.",
           "supplier_tariffs": "Valikuline YAML-loend müüja hindadest, iga periood alates `from` kuupäevast. Perioodil: `spot_margin`, `fixed_price` või `fixed_day` + `fixed_night`, lisaks valikuline `monthly_fee`. Eurodes ilma käibemaksuta. [Vorming ja näited]({tariffs_docs_url})",
-          "network_tariffs": "Valikuline YAML-loend võrgu- ja riiklikest tasudest: `day`, `night`, `per_kwh`, `monthly_fee`. Päev = E–R 7–22, v.a riigipühad. Eurodes ilma käibemaksuta. [Vorming ja näited]({tariffs_docs_url})"
+          "network_tariffs": "Valikuline YAML-loend võrgu- ja riiklikest tasudest: `day`, `night`, `per_kwh`, `monthly_fee`. Päev = E–R 7–22, v.a riigipühad. Eurodes ilma käibemaksuta. [Vorming ja näited]({tariffs_docs_url})",
+          "price_interval": "Elektri hinna andurite oleku ja hinnaloendite intervall. 60 minutit annab 15-minutiliste hindade tunnikeskmised."
         }
       }
     },
@@ -119,6 +121,12 @@
       "options": {
         "one_hour": "Tunnipõhine",
         "fifteen_min": "15 minutit"
+      }
+    },
+    "price_interval": {
+      "options": {
+        "60": "60 minutit",
+        "15": "15 minutit"
       }
     }
   },
