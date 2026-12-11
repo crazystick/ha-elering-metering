@@ -1,0 +1,247 @@
+"""Tests for the electricity price sensors and their coordinator."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
+from zoneinfo import ZoneInfo
+
+import pytest
+from homeassistant.helpers.update_coordinator import UpdateFailed
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.estfeed.const import (
+    CONF_MARGIN_EUR_PER_KWH,
+    CONF_NETWORK_TARIFFS,
+    CONF_SUPPLIER_TARIFFS,
+    CONF_VAT_MODE,
+    CONF_VAT_PERCENT,
+    DOMAIN,
+    VAT_MODE_CUSTOM,
+)
+from custom_components.estfeed.nps import EleringNpsClient, NpsError
+from custom_components.estfeed.price import (
+    PriceCoordinator,
+    PriceData,
+    PriceKind,
+    current_hour,
+    hourly_price_fn,
+    local_day_bounds,
+    price_list,
+)
+from custom_components.estfeed.sensor import PriceSensor
+
+TALLINN = ZoneInfo("Europe/Tallinn")
+
+
+def _utc(*args: int) -> datetime:
+    return datetime(*args, tzinfo=TALLINN).astimezone(UTC)
+
+
+OPTIONS = {
+    CONF_VAT_MODE: VAT_MODE_CUSTOM,
+    CONF_VAT_PERCENT: 24.0,
+    CONF_MARGIN_EUR_PER_KWH: 0.05,
+    CONF_SUPPLIER_TARIFFS: "- from: 2026-01-01\n  spot_margin: 0.00915\n",
+    CONF_NETWORK_TARIFFS: (
+        "- from: 2026-06-01\n  day: 0.0369\n  night: 0.021\n  per_kwh: 0.01808\n  monthly_fee: 20.64\n"
+    ),
+}
+
+
+# ---- day bounds and lists ----
+
+
+@pytest.mark.parametrize(
+    ("now", "hours"),
+    [
+        (_utc(2026, 12, 11, 10), 24),
+        (_utc(2026, 3, 29, 10), 23),  # clocks forward
+        (_utc(2026, 10, 25, 10), 25),  # clocks back
+    ],
+)
+def test_local_day_bounds_follow_estonian_days(now, hours):
+    start, end = local_day_bounds(0, now)
+    assert start == datetime(*now.astimezone(TALLINN).timetuple()[:3], tzinfo=TALLINN)
+    assert (end - start) == timedelta(hours=hours)
+
+
+def test_tomorrow_starts_at_local_midnight():
+    # 23:30 UTC on 10 Dec is already 11 Dec in Tallinn.
+    start, _ = local_day_bounds(1, datetime(2026, 12, 10, 23, 30, tzinfo=UTC))
+    assert start == _utc(2026, 12, 12, 0)
+
+
+def test_price_list_format_matches_entsoe():
+    spot = {_utc(2026, 12, 11, h): 0.1 + h / 1000 for h in range(24)}
+    spot[_utc(2026, 12, 10, 23)] = 9.9  # outside the window
+    items = price_list(spot, *local_day_bounds(0, _utc(2026, 12, 11, 12)), lambda _h, s: s)
+    assert len(items) == 24
+    assert items[0] == {"time": "2026-12-11 00:00:00+02:00", "price": 0.1}
+    assert items[7] == {"time": "2026-12-11 07:00:00+02:00", "price": 0.107}
+
+
+def test_price_list_skips_unpriced_hours():
+    spot = {_utc(2026, 12, 11, 0): 0.1, _utc(2026, 12, 11, 1): 0.2}
+    items = price_list(
+        spot, *local_day_bounds(0, _utc(2026, 12, 11, 12)), lambda _h, s: None if s > 0.15 else s
+    )
+    assert [i["price"] for i in items] == [0.1]
+
+
+# ---- price functions ----
+
+
+def test_spot_price_is_the_raw_price():
+    assert hourly_price_fn(PriceKind.SPOT, OPTIONS)(_utc(2026, 12, 11, 10), 0.123) == 0.123
+
+
+@pytest.mark.parametrize(
+    ("local", "network"),
+    [
+        ((2026, 12, 11, 10), 0.0369),  # Friday daytime
+        ((2026, 12, 11, 23), 0.021),  # night
+        ((2026, 12, 12, 10), 0.021),  # Saturday
+        ((2026, 12, 24, 10), 0.021),  # Christmas Eve
+    ],
+)
+def test_total_price_uses_supplier_and_network_tariffs(local, network):
+    price = hourly_price_fn(PriceKind.TOTAL, OPTIONS)(_utc(*local), 0.10)
+    assert price == pytest.approx((0.10 + 0.00915 + network + 0.01808) * 1.24)
+
+
+def test_total_price_without_tariffs_is_spot_plus_margin_with_vat():
+    options = {
+        CONF_VAT_MODE: VAT_MODE_CUSTOM,
+        CONF_VAT_PERCENT: 24.0,
+        CONF_MARGIN_EUR_PER_KWH: 0.01,
+    }
+    assert hourly_price_fn(PriceKind.TOTAL, options)(_utc(2026, 12, 11, 10), 0.10) == pytest.approx(
+        0.11 * 1.24
+    )
+
+
+def test_total_price_with_a_fixed_contract_ignores_spot():
+    options = {**OPTIONS, CONF_SUPPLIER_TARIFFS: "- from: 2026-12-01\n  fixed_price: 0.12\n"}
+    fn = hourly_price_fn(PriceKind.TOTAL, options)
+    hour = _utc(2026, 12, 11, 23)
+    assert fn(hour, 0.10) == pytest.approx(fn(hour, 0.90))
+
+
+# ---- price client cache ----
+
+
+def test_evict_before_drops_old_hours():
+    client = EleringNpsClient(MagicMock())
+    client._cache = {_utc(2026, 12, 10, 23): 0.1, _utc(2026, 12, 11, 0): 0.2}
+    client._quarters = {_utc(2026, 12, 10, 23): 0.1, _utc(2026, 12, 11, 0): 0.2}
+    client.evict_before(_utc(2026, 12, 11, 0))
+    assert list(client._cache) == [_utc(2026, 12, 11, 0)]
+    assert list(client._quarters) == [_utc(2026, 12, 11, 0)]
+
+
+# ---- coordinator ----
+
+
+def _client(prices: dict[datetime, float] | Exception) -> MagicMock:
+    client = MagicMock()
+    client.evict_before = MagicMock()
+    if isinstance(prices, Exception):
+        client.async_get_prices = AsyncMock(side_effect=prices)
+    else:
+        client.async_get_prices = AsyncMock(return_value=prices)
+    return client
+
+
+@pytest.mark.asyncio
+async def test_coordinator_fetches_today_and_tomorrow(hass, freezer):
+    freezer.move_to("2026-12-11T10:15:00+00:00")
+    spot = {_utc(2026, 12, 11, 12): 0.1}
+    client = _client(spot)
+    coord = PriceCoordinator(hass, client, OPTIONS, "Home")
+    data = await coord._async_update_data()
+    assert data.spot == spot
+    start, end = client.async_get_prices.await_args.args
+    assert start == _utc(2026, 12, 11, 0)
+    assert end == _utc(2026, 12, 13, 0)
+    client.evict_before.assert_called_once_with(_utc(2026, 12, 11, 0))
+
+
+@pytest.mark.asyncio
+async def test_coordinator_keeps_earlier_prices_when_a_fetch_fails(hass):
+    coord = PriceCoordinator(hass, _client(NpsError("down")), OPTIONS, "Home")
+    earlier = PriceData(spot={_utc(2026, 12, 11, 12): 0.1}, fetched_at=datetime.now(tz=UTC))
+    coord.data = earlier
+    assert await coord._async_update_data() is earlier
+
+
+@pytest.mark.asyncio
+async def test_coordinator_first_fetch_failure_raises(hass):
+    coord = PriceCoordinator(hass, _client(NpsError("down")), OPTIONS, "Home")
+    with pytest.raises(UpdateFailed):
+        await coord._async_update_data()
+
+
+# ---- sensor ----
+
+
+def _sensor(hass, kind: PriceKind, spot: dict[datetime, float]) -> PriceSensor:
+    coord = PriceCoordinator(hass, _client({}), OPTIONS, "Home")
+    coord.data = PriceData(spot=spot, fetched_at=datetime.now(tz=UTC))
+    entry = MockConfigEntry(domain=DOMAIN, title="Home", data={}, options=OPTIONS)
+    return PriceSensor(coord, entry, "home", kind)
+
+
+def _two_days() -> dict[datetime, float]:
+    spot = {}
+    for day in (11, 12):
+        for h in range(24):
+            spot[_utc(2026, 12, day, h)] = round(0.05 + h / 100, 4)
+    return spot
+
+
+@pytest.mark.asyncio
+async def test_sensor_state_is_current_hour_price(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 10, 40).isoformat())
+    spot = _two_days()
+    assert _sensor(hass, PriceKind.SPOT, spot).native_value == pytest.approx(0.15)
+    total = _sensor(hass, PriceKind.TOTAL, spot).native_value
+    assert total == pytest.approx(round((0.15 + 0.00915 + 0.0369 + 0.01808) * 1.24, 5))
+
+
+@pytest.mark.asyncio
+async def test_sensor_attributes(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 10, 40).isoformat())
+    attrs = _sensor(hass, PriceKind.SPOT, _two_days()).extra_state_attributes
+    assert len(attrs["prices_today"]) == 24
+    assert len(attrs["prices_tomorrow"]) == 24
+    assert attrs["prices"] == attrs["prices_today"] + attrs["prices_tomorrow"]
+    assert attrs["prices_tomorrow"][0]["time"] == "2026-12-12 00:00:00+02:00"
+    assert attrs["tomorrow_valid"] is True
+    assert attrs["min_today"] == pytest.approx(0.05)
+    assert attrs["max_today"] == pytest.approx(0.28)
+
+
+@pytest.mark.asyncio
+async def test_sensor_before_tomorrows_prices_are_published(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 10, 40).isoformat())
+    spot = {h: p for h, p in _two_days().items() if h < _utc(2026, 12, 12, 0)}
+    attrs = _sensor(hass, PriceKind.TOTAL, spot).extra_state_attributes
+    assert attrs["prices_tomorrow"] == []
+    assert attrs["tomorrow_valid"] is False
+
+
+@pytest.mark.asyncio
+async def test_sensor_unavailable_without_current_hour(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 10, 40).isoformat())
+    sensor = _sensor(hass, PriceKind.SPOT, {_utc(2026, 12, 11, 9): 0.1})
+    assert sensor.available is False
+    assert sensor.native_value is None
+
+
+def test_price_lists_are_not_recorded():
+    assert {"prices_today", "prices_tomorrow", "prices"} <= PriceSensor._unrecorded_attributes
+
+
+def test_current_hour_truncates_to_utc_hour():
+    assert current_hour(_utc(2026, 12, 11, 10, 59)) == _utc(2026, 12, 11, 10)

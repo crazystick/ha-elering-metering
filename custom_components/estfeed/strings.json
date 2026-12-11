@@ -156,6 +156,12 @@
       },
       "latest_interval": {
         "name": "Latest interval"
+      },
+      "price_spot": {
+        "name": "Spot price"
+      },
+      "price_total": {
+        "name": "Price"
       }
     },
     "binary_sensor": {

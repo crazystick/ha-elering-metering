@@ -156,6 +156,12 @@
       },
       "latest_interval": {
         "name": "Viimane intervall"
+      },
+      "price_spot": {
+        "name": "Börsihind"
+      },
+      "price_total": {
+        "name": "Hind"
       }
     },
     "binary_sensor": {

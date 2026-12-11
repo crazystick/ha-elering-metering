@@ -14,15 +14,24 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory, UnitOfEnergy
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import AccountingInterval, MeteringPoint, interval_value
 from .const import ATTRIBUTION, DOMAIN, CommodityType, Kind
 from .coordinator import EstfeedCoordinator
 from .entity import meter_device_info
+from .price import (
+    PriceCoordinator,
+    PriceKind,
+    current_hour,
+    hourly_price_fn,
+    local_day_bounds,
+    price_list,
+)
 from .statistics import eic_suffix
 
 if TYPE_CHECKING:
@@ -236,6 +245,98 @@ class LatestIntervalSensor(_EstfeedEntity, SensorEntity):
         return max((i.period_start for i in all_intervals), default=None)
 
 
+class PriceSensor(CoordinatorEntity[PriceCoordinator], SensorEntity):
+    """Current hour's electricity price, with today's and tomorrow's hourly lists.
+
+    The state is the current hour's price in EUR/kWh. ``prices_today``,
+    ``prices_tomorrow`` and ``prices`` hold ``{time, price}`` items; they are
+    kept out of the recorder.
+    """
+
+    _attr_attribution = "Prices provided by Elering (Nord Pool EE day-ahead)"
+    _attr_has_entity_name = True
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "EUR/kWh"
+    _attr_suggested_display_precision = 4
+    _attr_icon = "mdi:cash"
+    _unrecorded_attributes = frozenset({"prices_today", "prices_tomorrow", "prices"})
+
+    def __init__(
+        self, coordinator: PriceCoordinator, entry: ConfigEntry, slug: str, kind: PriceKind
+    ) -> None:
+        super().__init__(coordinator)
+        self._kind = kind
+        self._entry = entry
+        self._attr_unique_id = f"{slug}_price_{kind.value}"
+        self._attr_translation_key = f"price_{kind.value}"
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{self._entry.entry_id}_price")},
+            name=f"{self._entry.title} electricity price",
+            manufacturer="Elering",
+            model="Nord Pool EE day-ahead price",
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        # The state is the current hour's price, so it must change on the hour
+        # even when no fetch happens then.
+        self.async_on_remove(async_track_time_change(self.hass, self._on_hour, minute=0, second=0))
+
+    @callback
+    def _on_hour(self, _now: datetime) -> None:
+        self.async_write_ha_state()
+
+    def _lists(self) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        data = self.coordinator.data
+        if data is None:
+            return [], []
+        now = datetime.now(tz=UTC)
+        fn = hourly_price_fn(self._kind, self.coordinator.options)
+        return (
+            price_list(data.spot, *local_day_bounds(0, now), fn),
+            price_list(data.spot, *local_day_bounds(1, now), fn),
+        )
+
+    @property
+    def available(self) -> bool:
+        data = self.coordinator.data
+        return data is not None and current_hour(datetime.now(tz=UTC)) in data.spot
+
+    @property
+    def native_value(self) -> float | None:
+        data = self.coordinator.data
+        if data is None:
+            return None
+        hour = current_hour(datetime.now(tz=UTC))
+        spot = data.spot.get(hour)
+        if spot is None:
+            return None
+        price = hourly_price_fn(self._kind, self.coordinator.options)(hour, spot)
+        return None if price is None else round(price, 5)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        today, tomorrow = self._lists()
+        values = [float(i["price"]) for i in today]  # type: ignore[arg-type]
+        attrs: dict[str, object] = {
+            "prices_today": today,
+            "prices_tomorrow": tomorrow,
+            "prices": today + tomorrow,
+            "tomorrow_valid": len(tomorrow) >= 23,
+        }
+        if values:
+            attrs.update(
+                min_today=min(values),
+                max_today=max(values),
+                average_today=round(sum(values) / len(values), 5),
+            )
+        return attrs
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -251,4 +352,9 @@ async def async_setup_entry(
                 entities.append(LaggingSensor(coordinator, meter, kind, period, multi_meter))
             entities.append(CumulativeSinceResetSensor(coordinator, meter, kind))
         entities.append(LatestIntervalSensor(coordinator, meter))
+    if coordinator.price_coordinator is not None:
+        entities.extend(
+            PriceSensor(coordinator.price_coordinator, entry, coordinator.slug, kind)
+            for kind in PriceKind
+        )
     async_add_entities(entities)
