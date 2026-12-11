@@ -76,12 +76,6 @@ class EleringNpsClient:
         self._cache = {hour: price for hour, price in self._cache.items() if hour < cutoff}
         self._quarters = {q: price for q, price in self._quarters.items() if q < cutoff}
 
-    def evict_before(self, cutoff: datetime) -> None:
-        """Drop cached hours and quarters before ``cutoff`` (UTC)."""
-        cutoff = cutoff.astimezone(UTC)
-        self._cache = {hour: price for hour, price in self._cache.items() if hour >= cutoff}
-        self._quarters = {q: price for q, price in self._quarters.items() if q >= cutoff}
-
     def quarter_prices(self, start: datetime, end: datetime) -> dict[datetime, float]:
         """Return cached 15-min EE prices in [start, end), keyed by quarter start UTC.
 

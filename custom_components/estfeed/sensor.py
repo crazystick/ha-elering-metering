@@ -28,6 +28,7 @@ from .price import (
     PriceCoordinator,
     PriceKind,
     current_hour,
+    day_hours,
     hourly_price_fn,
     local_day_bounds,
     price_list,
@@ -326,7 +327,7 @@ class PriceSensor(CoordinatorEntity[PriceCoordinator], SensorEntity):
             "prices_today": today,
             "prices_tomorrow": tomorrow,
             "prices": today + tomorrow,
-            "tomorrow_valid": len(tomorrow) >= 23,
+            "tomorrow_valid": len(tomorrow) == day_hours(1, datetime.now(tz=UTC)),
         }
         if values:
             attrs.update(

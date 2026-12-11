@@ -19,12 +19,13 @@ from custom_components.estfeed.const import (
     DOMAIN,
     VAT_MODE_CUSTOM,
 )
-from custom_components.estfeed.nps import EleringNpsClient, NpsError
+from custom_components.estfeed.nps import NpsError
 from custom_components.estfeed.price import (
     PriceCoordinator,
     PriceData,
     PriceKind,
     current_hour,
+    day_hours,
     hourly_price_fn,
     local_day_bounds,
     price_list,
@@ -128,24 +129,12 @@ def test_total_price_with_a_fixed_contract_ignores_spot():
     assert fn(hour, 0.10) == pytest.approx(fn(hour, 0.90))
 
 
-# ---- price client cache ----
-
-
-def test_evict_before_drops_old_hours():
-    client = EleringNpsClient(MagicMock())
-    client._cache = {_utc(2026, 12, 10, 23): 0.1, _utc(2026, 12, 11, 0): 0.2}
-    client._quarters = {_utc(2026, 12, 10, 23): 0.1, _utc(2026, 12, 11, 0): 0.2}
-    client.evict_before(_utc(2026, 12, 11, 0))
-    assert list(client._cache) == [_utc(2026, 12, 11, 0)]
-    assert list(client._quarters) == [_utc(2026, 12, 11, 0)]
-
-
 # ---- coordinator ----
 
 
 def _client(prices: dict[datetime, float] | Exception) -> MagicMock:
     client = MagicMock()
-    client.evict_before = MagicMock()
+    client.clear_cache = MagicMock()
     if isinstance(prices, Exception):
         client.async_get_prices = AsyncMock(side_effect=prices)
     else:
@@ -164,7 +153,8 @@ async def test_coordinator_fetches_today_and_tomorrow(hass, freezer):
     start, end = client.async_get_prices.await_args.args
     assert start == _utc(2026, 12, 11, 0)
     assert end == _utc(2026, 12, 13, 0)
-    client.evict_before.assert_called_once_with(_utc(2026, 12, 11, 0))
+    # Starts from an empty cache so partly published hours are re-read.
+    client.clear_cache.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -245,3 +235,67 @@ def test_price_lists_are_not_recorded():
 
 def test_current_hour_truncates_to_utc_hour():
     assert current_hour(_utc(2026, 12, 11, 10, 59)) == _utc(2026, 12, 11, 10)
+
+
+@pytest.mark.parametrize(
+    ("now", "hours"),
+    [
+        (_utc(2026, 12, 10, 12), 24),
+        (_utc(2026, 3, 28, 12), 23),  # tomorrow the clocks go forward
+        (_utc(2026, 10, 24, 12), 25),  # tomorrow the clocks go back
+    ],
+)
+def test_day_hours_for_tomorrow(now, hours):
+    assert day_hours(1, now) == hours
+
+
+@pytest.mark.asyncio
+async def test_tomorrow_valid_needs_every_hour(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 15).isoformat())
+    spot = _two_days()
+    del spot[_utc(2026, 12, 12, 13)]  # one hour of tomorrow missing
+    assert _sensor(hass, PriceKind.SPOT, spot).extra_state_attributes["tomorrow_valid"] is False
+
+
+@pytest.mark.asyncio
+async def test_tomorrow_valid_on_the_short_dst_day(hass, freezer):
+    freezer.move_to(_utc(2026, 3, 28, 15).isoformat())
+    spot = {}
+    for day in (28, 29):
+        start, end = local_day_bounds(0 if day == 28 else 1, _utc(2026, 3, 28, 15))
+        h = start
+        while h < end:
+            spot[h] = 0.1
+            h += timedelta(hours=1)
+    attrs = _sensor(hass, PriceKind.SPOT, spot).extra_state_attributes
+    assert len(attrs["prices_tomorrow"]) == 23
+    assert attrs["tomorrow_valid"] is True
+
+
+@pytest.mark.asyncio
+async def test_sensor_device_and_ids(hass):
+    sensor = _sensor(hass, PriceKind.TOTAL, {})
+    assert sensor.unique_id == "home_price_total"
+    info = sensor.device_info
+    assert info["name"] == "Home electricity price"
+    assert info["entry_type"].value == "service"
+
+
+@pytest.mark.asyncio
+async def test_sensor_state_follows_the_hour(hass, freezer):
+    from pytest_homeassistant_custom_component.common import (
+        MockEntityPlatform,
+        async_fire_time_changed,
+    )
+
+    freezer.move_to(_utc(2026, 12, 11, 10, 59, 30).isoformat())
+    sensor = _sensor(hass, PriceKind.SPOT, _two_days())
+    platform = MockEntityPlatform(hass)
+    await platform.async_add_entities([sensor])
+    await hass.async_block_till_done()
+    assert float(hass.states.get(sensor.entity_id).state) == pytest.approx(0.15)
+
+    freezer.move_to(_utc(2026, 12, 11, 11, 0, 0).isoformat())
+    async_fire_time_changed(hass, _utc(2026, 12, 11, 11, 0, 0))
+    await hass.async_block_till_done()
+    assert float(hass.states.get(sensor.entity_id).state) == pytest.approx(0.16)

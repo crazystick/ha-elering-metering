@@ -101,6 +101,12 @@ def price_list(
     return items
 
 
+def day_hours(day_offset: int, now: datetime) -> int:
+    """Number of hours in an Estonian calendar day (23, 24 or 25)."""
+    start, end = local_day_bounds(day_offset, now)
+    return round((end - start).total_seconds() / 3600)
+
+
 def current_hour(now: datetime) -> datetime:
     return now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
 
@@ -108,9 +114,9 @@ def current_hour(now: datetime) -> datetime:
 class PriceCoordinator(DataUpdateCoordinator[PriceData]):
     """Fetches today's and tomorrow's Elering spot prices every 15 minutes.
 
-    Uses its own price client, so the cost rebuild clearing its cache never
-    empties the sensors. A failed fetch keeps the last good data: day-ahead
-    prices do not change once published.
+    Uses its own price client, so it never shares a cache with the cost
+    statistics. A failed fetch keeps the last good data: day-ahead prices do
+    not change once published.
     """
 
     def __init__(
@@ -133,8 +139,9 @@ class PriceCoordinator(DataUpdateCoordinator[PriceData]):
         now = datetime.now(tz=UTC)
         start, _ = local_day_bounds(0, now)
         _, end = local_day_bounds(1, now)
-        # Hours before today are not needed; keep the client cache small.
-        self._client.evict_before(start)
+        # The client caches an hour's mean even when only some of its quarters
+        # are published; starting empty re-reads every hour on each refresh.
+        self._client.clear_cache()
         try:
             spot = await self._client.async_get_prices(start, end)
         except NpsError as err:
