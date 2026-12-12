@@ -25,6 +25,7 @@ from custom_components.estfeed.const import (
     CONF_FRIENDLY_NAME,
     CONF_MARGIN_EUR_PER_KWH,
     CONF_NETWORK_TARIFFS,
+    CONF_PRICE_INTERVAL,
     CONF_PRODUCTION_FEE_EUR_PER_KWH,
     CONF_PRODUCTION_VAT,
     CONF_SUPPLIER_TARIFFS,
@@ -588,3 +589,20 @@ def test_translations_have_no_urls():
     for path in files:
         for text in strings(json.loads(path.read_text(encoding="utf-8"))):
             assert "://" not in text, f"{path.name}: {text}"
+
+
+@pytest.mark.asyncio
+async def test_options_flow_stores_price_interval(hass):
+    entry, result = await _open_options(hass)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**_BASE_SUBMISSION, CONF_PRICE_INTERVAL: "15"}
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_PRICE_INTERVAL] == "15"
+
+
+@pytest.mark.asyncio
+async def test_options_flow_price_interval_defaults_to_hourly(hass):
+    entry, result = await _open_options(hass)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], _BASE_SUBMISSION)
+    assert entry.options[CONF_PRICE_INTERVAL] == "60"

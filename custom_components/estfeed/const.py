@@ -29,6 +29,10 @@ CONF_PRODUCTION_FEE_EUR_PER_KWH: Final = "production_fee_eur_per_kwh"
 # Optional YAML lists of dated consumption tariffs (see pricing.parse_*_periods).
 CONF_SUPPLIER_TARIFFS: Final = "supplier_tariffs"
 CONF_NETWORK_TARIFFS: Final = "network_tariffs"
+# Price sensors: list and state interval in minutes ("60" or "15").
+CONF_PRICE_INTERVAL: Final = "price_interval"
+PRICE_INTERVALS: Final = ("60", "15")
+DEFAULT_PRICE_INTERVAL: Final = "60"
 
 VAT_MODE_ESTONIA: Final = "estonia"
 VAT_MODE_CUSTOM: Final = "custom"

@@ -37,6 +37,7 @@ from .const import (
     CONF_FRIENDLY_NAME,
     CONF_MARGIN_EUR_PER_KWH,
     CONF_NETWORK_TARIFFS,
+    CONF_PRICE_INTERVAL,
     CONF_PRODUCTION_FEE_EUR_PER_KWH,
     CONF_PRODUCTION_VAT,
     CONF_RESOLUTION,
@@ -47,6 +48,7 @@ from .const import (
     DEFAULT_BACKFILL_MONTHS,
     DEFAULT_FRIENDLY_NAME,
     DEFAULT_MARGIN_EUR_PER_KWH,
+    DEFAULT_PRICE_INTERVAL,
     DEFAULT_PRODUCTION_FEE_EUR_PER_KWH,
     DEFAULT_PRODUCTION_VAT,
     DEFAULT_TARIFFS,
@@ -55,6 +57,7 @@ from .const import (
     DOMAIN,
     MAX_BACKFILL_MONTHS,
     MIN_BACKFILL_MONTHS,
+    PRICE_INTERVALS,
     TARIFFS_DOCS_URL,
     VAT_MODE_CUSTOM,
     VAT_MODE_ESTONIA,
@@ -166,6 +169,18 @@ def _pricing_schema(current: Mapping[str, Any], *, include_resolution: bool) -> 
                 options=[Resolution.HOUR.value, Resolution.QUARTER_HOUR.value],
                 mode=SelectSelectorMode.DROPDOWN,
                 translation_key=CONF_RESOLUTION,
+            )
+        )
+        fields[
+            vol.Required(
+                CONF_PRICE_INTERVAL,
+                default=str(current.get(CONF_PRICE_INTERVAL, DEFAULT_PRICE_INTERVAL)),
+            )
+        ] = SelectSelector(
+            SelectSelectorConfig(
+                options=list(PRICE_INTERVALS),
+                mode=SelectSelectorMode.LIST,
+                translation_key=CONF_PRICE_INTERVAL,
             )
         )
     return vol.Schema(fields)

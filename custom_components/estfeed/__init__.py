@@ -40,6 +40,7 @@ from .const import (
 )
 from .coordinator import EstfeedCoordinator
 from .nps import EleringNpsClient
+from .price import PriceCoordinator
 from .pricing import PricingConfig, local_midnight
 from .utils import slugify
 
@@ -160,6 +161,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await coordinator.async_config_entry_first_refresh()
 
+    # Price sensors work without metering data and must not block setup:
+    # a failed first fetch leaves them unavailable until the next try.
+    coordinator.price_coordinator = PriceCoordinator(
+        hass, EleringNpsClient(session), coordinator.options, entry.title
+    )
+    await coordinator.price_coordinator.async_refresh()
+
     if needs_backfill:
         hass.async_create_background_task(
             coordinator.async_initial_backfill(), name=f"{DOMAIN}_initial_backfill"
@@ -195,6 +203,9 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
     old_options = dict(coordinator.options)
     new_options = {**entry.data, **entry.options}
     coordinator.options = new_options
+    if coordinator.price_coordinator is not None:
+        coordinator.price_coordinator.options = new_options
+        coordinator.price_coordinator.async_update_listeners()
 
     if any(old_options.get(key) != new_options.get(key) for key in PRICING_OPTION_KEYS):
         # Only recompute from the first day whose price actually changed, so
