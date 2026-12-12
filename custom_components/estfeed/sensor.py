@@ -31,6 +31,7 @@ from .price import (
     day_slots,
     hourly_price_fn,
     local_day_bounds,
+    monthly_fees,
     price_interval,
     price_list,
 )
@@ -351,6 +352,9 @@ class PriceSensor(CoordinatorEntity[PriceCoordinator], SensorEntity):
                 max_today=max(values),
                 average_today=round(sum(values) / len(values), 5),
             )
+        if self._kind == PriceKind.TOTAL:
+            # Per month, not per kWh, so not part of the price.
+            attrs["monthly_fees"] = monthly_fees(self.coordinator.options, datetime.now(tz=UTC))
         return attrs
 
 

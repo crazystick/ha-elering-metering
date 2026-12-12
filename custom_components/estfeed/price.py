@@ -76,6 +76,35 @@ def local_day_bounds(day_offset: int, now: datetime) -> tuple[datetime, datetime
     return start.astimezone(UTC), end.astimezone(UTC)
 
 
+def hourly_means(quarters: Mapping[datetime, float]) -> dict[datetime, float]:
+    """Hourly means of quarter-hour prices, for complete hours only.
+
+    An hour needs all four quarters, so an hour caught mid-publication has no
+    mean yet. If every price is at :00 (hourly data), each is its hour's price.
+    """
+    hourly_only = all(q.minute == 0 for q in quarters)
+    by_hour: dict[datetime, list[float]] = {}
+    for q, price in quarters.items():
+        by_hour.setdefault(q.replace(minute=0), []).append(price)
+    return {
+        hour: sum(prices) / len(prices)
+        for hour, prices in by_hour.items()
+        if len(prices) == 4 or hourly_only
+    }
+
+
+def monthly_fees(options: Mapping[str, Any], at: datetime) -> float:
+    """Supplier and network monthly fees at ``at``, EUR per month incl. VAT."""
+    config = PricingConfig.from_options(options)
+    model = config.cost_model()
+    local_day = at.astimezone(_ESTONIA_TZ).date()
+    fees = model.supplier_on(local_day).monthly_fee
+    network = model.network_on(local_day)
+    if network is not None:
+        fees += network.monthly_fee
+    return round(fees * (1 + config.vat_at(at) / 100), 2)
+
+
 def hourly_price_fn(
     kind: PriceKind, options: Mapping[str, Any]
 ) -> Callable[[datetime, float], float | None]:
@@ -160,15 +189,24 @@ class PriceCoordinator(DataUpdateCoordinator[PriceData]):
         # Yesterday too: until tomorrow is complete, `prices` is yesterday + today.
         start, _ = local_day_bounds(-1, now)
         _, end = local_day_bounds(1, now)
-        # The client caches an hour's mean even when only some of its quarters
-        # are published; starting empty re-reads every hour on each refresh.
+        # Start from an empty client cache so every quarter is read again; the
+        # client's own hourly means are not used (see hourly_means).
         self._client.clear_cache()
         try:
-            spot = await self._client.async_get_prices(start, end)
+            await self._client.async_get_prices(start, end)
         except NpsError as err:
             if self.data is not None:
                 _LOGGER.warning("Elering price fetch failed, keeping earlier prices: %s", err)
                 return self.data
             raise UpdateFailed(str(err)) from err
-        quarters = self._client.quarter_prices(start, end)
-        return PriceData(spot=spot, quarters=quarters, fetched_at=now)
+        # Merge into the prices already held: an empty or partial answer must
+        # not drop quarters that were published earlier.
+        quarters = (
+            {q: p for q, p in self.data.quarters.items() if start <= q < end}
+            if self.data is not None
+            else {}
+        )
+        quarters.update(self._client.quarter_prices(start, end))
+        if not quarters:
+            raise UpdateFailed("Elering returned no prices")
+        return PriceData(spot=hourly_means(quarters), quarters=quarters, fetched_at=now)

@@ -27,8 +27,10 @@ from custom_components.estfeed.price import (
     PriceKind,
     current_slot,
     day_slots,
+    hourly_means,
     hourly_price_fn,
     local_day_bounds,
+    monthly_fees,
     price_list,
 )
 from custom_components.estfeed.sensor import PriceSensor
@@ -149,11 +151,12 @@ def _client(
 @pytest.mark.asyncio
 async def test_coordinator_fetches_today_and_tomorrow(hass, freezer):
     freezer.move_to("2026-12-11T10:15:00+00:00")
-    spot = {_utc(2026, 12, 11, 12): 0.1}
-    client = _client(spot)
+    hour = _utc(2026, 12, 11, 12)
+    quarters = {hour + timedelta(minutes=15 * i): 0.1 + i / 100 for i in range(4)}
+    client = _client({}, quarters)
     coord = PriceCoordinator(hass, client, OPTIONS, "Home")
     data = await coord._async_update_data()
-    assert data.spot == spot
+    assert data.spot == {hour: pytest.approx(0.115)}
     start, end = client.async_get_prices.await_args.args
     assert start == _utc(2026, 12, 10, 0)  # from yesterday
     assert end == _utc(2026, 12, 13, 0)
@@ -390,3 +393,84 @@ async def test_coordinator_stores_quarters(hass, freezer):
     assert data.quarters == quarters
     assert data.series(15) is data.quarters
     assert data.series(60) is data.spot
+    assert data.spot == {}  # one quarter is not a complete hour
+
+
+# ---- partial answers and complete hours ----
+
+
+def test_hourly_means_need_all_four_quarters():
+    h = _utc(2026, 12, 11, 12)
+    quarters = {h + timedelta(minutes=15 * i): 0.1 * (i + 1) for i in range(4)}
+    quarters.update({h + timedelta(hours=1, minutes=15 * i): 0.5 for i in range(3)})
+    assert hourly_means(quarters) == {h: pytest.approx(0.25)}
+
+
+def test_hourly_means_accept_hourly_only_data():
+    h = _utc(2026, 12, 11, 12)
+    assert hourly_means({h: 0.1, h + timedelta(hours=1): 0.2}) == {
+        h: 0.1,
+        h + timedelta(hours=1): 0.2,
+    }
+
+
+@pytest.mark.asyncio
+async def test_empty_answer_keeps_earlier_prices(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 15).isoformat())
+    earlier = _three_days(15)
+    coord = PriceCoordinator(hass, _client({}, {}), OPTIONS, "Home")
+    coord.data = PriceData(
+        spot=hourly_means(earlier), quarters=earlier, fetched_at=datetime.now(tz=UTC)
+    )
+    data = await coord._async_update_data()
+    assert data.quarters == earlier
+    assert len(data.spot) == 72
+
+
+@pytest.mark.asyncio
+async def test_partial_answer_is_merged_into_earlier_prices(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 15).isoformat())
+    earlier = {t: p for t, p in _three_days(15).items() if t < _utc(2026, 12, 12, 0)}
+    tomorrow = {t: p for t, p in _three_days(15).items() if t >= _utc(2026, 12, 12, 0)}
+    coord = PriceCoordinator(hass, _client({}, tomorrow), OPTIONS, "Home")
+    coord.data = PriceData(
+        spot=hourly_means(earlier), quarters=earlier, fetched_at=datetime.now(tz=UTC)
+    )
+    data = await coord._async_update_data()
+    assert data.quarters == {**earlier, **tomorrow}
+
+
+@pytest.mark.asyncio
+async def test_first_empty_answer_raises(hass):
+    coord = PriceCoordinator(hass, _client({}, {}), OPTIONS, "Home")
+    with pytest.raises(UpdateFailed):
+        await coord._async_update_data()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interval_options", [OPTIONS, QUARTER_OPTIONS])
+async def test_tomorrow_not_valid_with_one_quarter_missing(hass, freezer, interval_options):
+    freezer.move_to(_utc(2026, 12, 11, 15).isoformat())
+    quarters = _three_days(15)
+    del quarters[_utc(2026, 12, 12, 13, 30)]
+    sensor = _sensor(
+        hass, PriceKind.SPOT, hourly_means(quarters), quarters=quarters, options=interval_options
+    )
+    assert sensor.extra_state_attributes["tomorrow_valid"] is False
+
+
+# ---- monthly fees ----
+
+
+def test_monthly_fees_include_vat():
+    # OPTIONS: network monthly_fee 20.64, no supplier fee, 24 % VAT.
+    assert monthly_fees(OPTIONS, _utc(2026, 12, 11, 12)) == pytest.approx(25.59)
+
+
+@pytest.mark.asyncio
+async def test_monthly_fees_only_on_the_total_price(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 15).isoformat())
+    assert _sensor(hass, PriceKind.TOTAL, _two_days()).extra_state_attributes["monthly_fees"] == (
+        pytest.approx(25.59)
+    )
+    assert "monthly_fees" not in _sensor(hass, PriceKind.SPOT, _two_days()).extra_state_attributes
