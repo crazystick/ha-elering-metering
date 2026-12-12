@@ -80,17 +80,13 @@ def hourly_means(quarters: Mapping[datetime, float]) -> dict[datetime, float]:
     """Hourly means of quarter-hour prices, for complete hours only.
 
     An hour needs all four quarters, so an hour caught mid-publication has no
-    mean yet. If every price is at :00 (hourly data), each is its hour's price.
+    mean yet. Elering publishes 15-minute prices, so hourly-only data is not
+    expected; such hours would have no price rather than a guessed one.
     """
-    hourly_only = all(q.minute == 0 for q in quarters)
     by_hour: dict[datetime, list[float]] = {}
     for q, price in quarters.items():
         by_hour.setdefault(q.replace(minute=0), []).append(price)
-    return {
-        hour: sum(prices) / len(prices)
-        for hour, prices in by_hour.items()
-        if len(prices) == 4 or hourly_only
-    }
+    return {hour: sum(prices) / len(prices) for hour, prices in by_hour.items() if len(prices) == 4}
 
 
 def monthly_fees(options: Mapping[str, Any], at: datetime) -> float:

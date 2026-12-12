@@ -406,12 +406,23 @@ def test_hourly_means_need_all_four_quarters():
     assert hourly_means(quarters) == {h: pytest.approx(0.25)}
 
 
-def test_hourly_means_accept_hourly_only_data():
+def test_hourly_means_ignore_lone_full_hour_quarters():
     h = _utc(2026, 12, 11, 12)
-    assert hourly_means({h: 0.1, h + timedelta(hours=1): 0.2}) == {
-        h: 0.1,
-        h + timedelta(hours=1): 0.2,
-    }
+    assert hourly_means({h: 0.1, h + timedelta(hours=1): 0.2}) == {}
+
+
+@pytest.mark.asyncio
+async def test_first_answer_with_only_full_hour_quarters_is_not_a_complete_day(hass, freezer):
+    freezer.move_to(_utc(2026, 12, 11, 15).isoformat())
+    tomorrow_hours = {_utc(2026, 12, 12, h): 0.1 for h in range(24)}
+    coord = PriceCoordinator(hass, _client({}, tomorrow_hours), OPTIONS, "Home")
+    data = await coord._async_update_data()
+    assert data.spot == {}
+    entry = MockConfigEntry(domain=DOMAIN, title="Home", data={}, options=OPTIONS)
+    coord.data = data
+    attrs = PriceSensor(coord, entry, "home", PriceKind.SPOT).extra_state_attributes
+    assert attrs["prices_tomorrow"] == []
+    assert attrs["tomorrow_valid"] is False
 
 
 @pytest.mark.asyncio
