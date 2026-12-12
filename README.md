@@ -190,6 +190,19 @@ Each metering point becomes a device, for example *Home electricity meter 001A*:
 
 The period sensors keep the last 62 days of readings in memory. Cumulative baselines survive restarts.
 
+### Electricity price
+
+Each installation also gets an *Home electricity price* device with two sensors, from Elering's Nord Pool EE day-ahead prices (no API key, updated every 15 minutes):
+
+| Entity | Description |
+| --- | --- |
+| Spot price | This hour's spot price, EUR/kWh excluding VAT. |
+| Price | This hour's price per kWh including VAT under your [pricing options](#costs): supplier and network tariffs with the day/night split, or the plain margin. Monthly fees are not per kWh, so they are not in the price; the `monthly_fees` attribute shows them (EUR per month including VAT). |
+
+Both carry `prices_today`, `prices_tomorrow` (complete from about 14:00) and `prices` as lists of `{"time": "2026-12-11 07:00:00+02:00", "price": 0.1245}` items, with the same format and rules as the ENTSO-e integration, so price-window templates written for it work unchanged: `prices` is today and tomorrow once tomorrow is complete, otherwise yesterday and today. Also `tomorrow_valid` (every price for tomorrow is published) and today's `min_today`, `max_today` and `average_today`. The lists are not stored in the recorder. If a fetch fails, the sensors keep the prices they have.
+
+The **Price sensor interval** option sets the interval of the state and the lists: 60 minutes (default, hourly averages) or 15 minutes (Nord Pool's own quarter-hour prices, 96 per day), like the ENTSO-e integration's period setting.
+
 ## Actions
 
 | Action | Fields | Effect |
@@ -260,6 +273,18 @@ stat_types:
   - change
 entities:
   - estfeed:home_consumption_001a
+```
+
+**Is this hour one of today's 4 cheapest?** (template binary sensor):
+
+```yaml
+template:
+  - binary_sensor:
+      - name: Cheap electricity hour
+        state: >
+          {% set prices = state_attr('sensor.home_electricity_price_price', 'prices_today') or [] %}
+          {% set cheapest = (prices | sort(attribute='price'))[:4] | map(attribute='time') | list %}
+          {{ (now().replace(minute=0, second=0, microsecond=0).isoformat(sep=' ')) in cheapest }}
 ```
 
 ## Privacy and security
@@ -352,6 +377,10 @@ Võrk: `day` ja `night` (päeva- ja öötariif), `per_kwh` (iga tund, nt aktsiis
 Need on näidisväärtused. Võta oma hinnad müüja lepingust ja võrguettevõtja hinnakirjast. **Päev** on E–R kell 7–22 Eesti aja järgi aasta ringi, v.a riigipühad, ülejäänud aeg on **öö**. Nii on see Elektrilevi kehtivas hinnakirjas. Kuutasu jagatakse kuu tundide vahel ühtlaselt.
 
 Tariifi muutmisel arvutatakse kulu ümber alates esimesest päevast, mille hind muutus.
+
+### Elektri hind
+
+Seade *Home electricity price* annab kaks andurit Eleringi Nord Pooli Eesti päev-ette hindadest (API-võtit pole vaja, uueneb iga 15 minuti järel): *Spot price* on käesoleva tunni börsihind ilma käibemaksuta, *Price* on hind kWh kohta koos käibemaksuga sinu müüja- ja võrgutariifide järgi (kuutasud pole sees). Atribuutides `prices_today`, `prices_tomorrow` ja `prices` on tunnihinnad samas vormingus kui ENTSO-e integratsioonil.
 
 ### Probleemid
 

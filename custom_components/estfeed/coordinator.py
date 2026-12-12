@@ -6,7 +6,7 @@ import logging
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.recorder.statistics import (
     get_last_statistics,
@@ -48,6 +48,9 @@ from .statistics import (
     eic_suffix,
 )
 from .utils import mask_eic, mask_eics
+
+if TYPE_CHECKING:
+    from .price import PriceCoordinator
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +111,8 @@ class EstfeedCoordinator(DataUpdateCoordinator[None]):
             config_entry=config_entry,
         )
         self._client = client
+        # Price sensors' coordinator, attached during setup.
+        self.price_coordinator: PriceCoordinator | None = None
         self.slug = slug
         self.options = options
         self.meters: list[MeteringPoint] = []

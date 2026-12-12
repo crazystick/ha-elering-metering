@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Electricity price sensors:** *Spot price* (Nord Pool EE, excl. VAT) and *Price* (per kWh incl. VAT under the configured supplier and network tariffs), each with `prices_today`, `prices_tomorrow` and `prices` hourly lists in the ENTSO-e integration's format. From Elering's public price API, every 15 minutes, independent of the metering data; a failed fetch keeps the last prices. A **Price sensor interval** option (60 or 15 minutes) sets the state and list interval, and `prices` follows the ENTSO-e rule (today + tomorrow once tomorrow is complete, else yesterday + today).
+
 ## [0.4.1] - 2026-11-15
 
 ### Fixed
